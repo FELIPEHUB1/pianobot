@@ -1,0 +1,4 @@
+<resources>
+    <string name="app_name">Piano Bot</string>
+    <string name="acc_desc">Permite ao Piano Bot tocar na tela para jogar sozinho.</string>
+</resources>

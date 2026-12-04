@@ -1,0 +1,23 @@
+PIANO BOT - base do app
+
+IMAGEM DO APP (icone):
+  Substitua o arquivo:
+  app/src/main/res/mipmap-xxxhdpi/ic_launcher.png
+  por sua imagem (PNG quadrado, de preferencia 512x512), mantendo o MESMO nome.
+
+GERAR O APK SEM PC (GitHub):
+  1. Crie conta no github.com e um repositorio novo.
+  2. Envie todos os arquivos desta pasta (inclusive a pasta .github).
+  3. Aba Actions > Build APK > Run workflow.
+  4. Quando terminar, baixe o PianoBot-apk em Artifacts.
+
+COMO FUNCIONA O APP:
+  1. Ao abrir, pede para ativar a Acessibilidade (para clicar na tela).
+  2. Depois fala e mostra a mensagem de boas-vindas, com o botao PLAY.
+  3. PLAY pede a permissao de sobreposicao e o compartilhamento de tela.
+  4. Aparece um botao flutuante: Pausar/Continuar e X para parar.
+     Arraste pela alca (≡) e NAO deixe sobre a linha de toque.
+  5. Abra o Piano Tiles 3 e comece a musica.
+
+AJUSTES (na tela inicial): linha de toque e velocidade da queda.
+Outros: app/src/main/java/com/pianobot/Config.kt

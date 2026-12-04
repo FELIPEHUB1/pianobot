@@ -1,0 +1,231 @@
+package com.pianobot
+
+import android.app.*
+import android.content.Context
+import android.content.Intent
+import android.content.pm.ServiceInfo
+import android.graphics.Color
+import android.graphics.PixelFormat
+import android.graphics.drawable.GradientDrawable
+import android.hardware.display.DisplayManager
+import android.hardware.display.VirtualDisplay
+import android.media.ImageReader
+import android.media.projection.MediaProjection
+import android.media.projection.MediaProjectionManager
+import android.os.Build
+import android.os.Handler
+import android.os.HandlerThread
+import android.os.IBinder
+import android.util.DisplayMetrics
+import android.view.Gravity
+import android.view.MotionEvent
+import android.view.View
+import android.view.WindowManager
+import android.widget.Button
+import android.widget.LinearLayout
+import android.widget.TextView
+import java.nio.ByteBuffer
+
+class CaptureService : Service() {
+
+    companion object { @Volatile var paused = false }
+
+    private var projection: MediaProjection? = null
+    private var display: VirtualDisplay? = null
+    private var reader: ImageReader? = null
+    private var thread: HandlerThread? = null
+    private var wm: WindowManager? = null
+    private var overlay: View? = null
+    private val last = LongArray(Config.LANES)
+    private var w = 0
+    private var h = 0
+    private var rw = 0
+    private var rh = 0
+
+    override fun onBind(i: Intent?): IBinder? = null
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        if (intent?.action == "STOP") { stopSelf(); return START_NOT_STICKY }
+        if (projection != null) return START_NOT_STICKY
+
+        Config.load(this)
+        paused = false
+
+        val nm = getSystemService(NotificationManager::class.java)
+        nm.createNotificationChannel(NotificationChannel("bot", "Piano Bot", NotificationManager.IMPORTANCE_LOW))
+        val stop = PendingIntent.getService(
+            this, 0, Intent(this, CaptureService::class.java).setAction("STOP"), PendingIntent.FLAG_IMMUTABLE
+        )
+        val n = Notification.Builder(this, "bot")
+            .setContentTitle("Piano Bot ligado")
+            .setSmallIcon(android.R.drawable.ic_media_play)
+            .addAction(Notification.Action.Builder(null, "PARAR", stop).build())
+            .build()
+        if (Build.VERSION.SDK_INT >= 29) {
+            startForeground(1, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION)
+        } else {
+            startForeground(1, n)
+        }
+
+        val code = intent?.getIntExtra("code", 0) ?: 0
+        @Suppress("DEPRECATION")
+        val data = intent?.getParcelableExtra<Intent>("data") ?: return START_NOT_STICKY
+        val mpm = getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
+        projection = mpm.getMediaProjection(code, data)
+
+        val dm = DisplayMetrics()
+        @Suppress("DEPRECATION")
+        (getSystemService(Context.WINDOW_SERVICE) as WindowManager).defaultDisplay.getRealMetrics(dm)
+        w = dm.widthPixels; h = dm.heightPixels
+        rw = w / Config.SCALE; rh = h / Config.SCALE
+
+        thread = HandlerThread("cap").also { it.start() }
+        val handler = Handler(thread!!.looper)
+        projection!!.registerCallback(object : MediaProjection.Callback() {}, handler)
+
+        reader = ImageReader.newInstance(rw, rh, PixelFormat.RGBA_8888, 3)
+        display = projection!!.createVirtualDisplay(
+            "cap", rw, rh, dm.densityDpi,
+            DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR, reader!!.surface, null, handler
+        )
+        reader!!.setOnImageAvailableListener({ r -> analyze(r) }, handler)
+
+        addOverlay()
+        return START_NOT_STICKY
+    }
+
+    private fun dark(buf: ByteBuffer, x: Int, y: Int, rs: Int, px: Int): Boolean {
+        if (x < 0 || y < 0 || x >= rw || y >= rh) return false
+        val o = y * rs + x * px
+        if (o + 2 >= buf.limit()) return false
+        val r = buf.get(o).toInt() and 0xFF
+        val g = buf.get(o + 1).toInt() and 0xFF
+        val b = buf.get(o + 2).toInt() and 0xFF
+        return r < Config.DARK_LIMIT && g < Config.DARK_LIMIT && b < Config.DARK_LIMIT
+    }
+
+    // 3 pontos na largura da coluna; precisa de 2 escuros (evita falha por borda/ruido)
+    private fun laneDark(buf: ByteBuffer, cx: Int, y: Int, spread: Int, rs: Int, px: Int): Boolean {
+        var c = 0
+        if (dark(buf, cx - spread, y, rs, px)) c++
+        if (dark(buf, cx, y, rs, px)) c++
+        if (dark(buf, cx + spread, y, rs, px)) c++
+        return c >= 2
+    }
+
+    private fun analyze(r: ImageReader) {
+        val img = r.acquireLatestImage() ?: return
+        try {
+            if (paused) return
+            val plane = img.planes[0]
+            val buf = plane.buffer
+            val rs = plane.rowStride
+            val px = plane.pixelStride
+            val hitY = (rh * Config.hitLine).toInt().coerceIn(10, rh - 1)
+            val now = System.currentTimeMillis()
+            val taps = ArrayList<Triple<Float, Float, Long>>()
+            val spread = rw / Config.LANES / 4
+
+            for (i in 0 until Config.LANES) {
+                if (now - last[i] < Config.COOLDOWN_MS) continue
+                val cx = ((i + 0.5f) * rw / Config.LANES).toInt()
+
+                val startY = when {
+                    laneDark(buf, cx, hitY, spread, rs, px) -> hitY
+                    laneDark(buf, cx, hitY - 8, spread, rs, px) -> hitY - 8
+                    else -> continue
+                }
+
+                var run = 0
+                var y = startY
+                while (y > 0 && laneDark(buf, cx, y, spread, rs, px)) { y -= 2; run += 2 }
+
+                val runReal = run * Config.SCALE
+                val dur = if (runReal > Config.LONG_MIN_PX)
+                    (runReal / Config.scrollPxPerMs).toLong().coerceAtMost(6000L)
+                else Config.TAP_MS
+
+                taps.add(Triple((cx * Config.SCALE).toFloat(), (hitY * Config.SCALE).toFloat(), dur))
+                last[i] = now + (if (dur > Config.TAP_MS) dur else 0L)
+            }
+            TapService.instance?.tapMany(taps)
+        } finally {
+            img.close()
+        }
+    }
+
+    private fun addOverlay() {
+        wm = getSystemService(Context.WINDOW_SERVICE) as WindowManager
+
+        val row = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(12, 8, 12, 8)
+            background = GradientDrawable().apply {
+                cornerRadius = 60f
+                setColor(Color.parseColor("#EEFF6A00"))
+            }
+        }
+        val handle = TextView(this).apply {
+            text = "≡"; textSize = 26f; setTextColor(Color.WHITE); setPadding(20, 0, 20, 0)
+        }
+        val pauseBtn = mkBtn("⏸ Pausar")
+        val stopBtn = mkBtn("✕")
+        row.addView(handle)
+        row.addView(pauseBtn)
+        row.addView(stopBtn)
+
+        val lp = WindowManager.LayoutParams(
+            WindowManager.LayoutParams.WRAP_CONTENT,
+            WindowManager.LayoutParams.WRAP_CONTENT,
+            WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
+            PixelFormat.TRANSLUCENT
+        ).apply { gravity = Gravity.TOP or Gravity.START; x = 24; y = 120 }
+
+        pauseBtn.setOnClickListener {
+            paused = !paused
+            pauseBtn.text = if (paused) "▶ Continuar" else "⏸ Pausar"
+        }
+        stopBtn.setOnClickListener { stopSelf() }
+
+        // arrastar pela alca (nao deixe o botao em cima da linha de toque)
+        handle.setOnTouchListener(object : View.OnTouchListener {
+            var sx = 0f; var sy = 0f; var ox = 0; var oy = 0
+            override fun onTouch(v: View, e: MotionEvent): Boolean {
+                when (e.action) {
+                    MotionEvent.ACTION_DOWN -> { sx = e.rawX; sy = e.rawY; ox = lp.x; oy = lp.y }
+                    MotionEvent.ACTION_MOVE -> {
+                        lp.x = ox + (e.rawX - sx).toInt()
+                        lp.y = oy + (e.rawY - sy).toInt()
+                        wm?.updateViewLayout(row, lp)
+                    }
+                }
+                return true
+            }
+        })
+
+        wm?.addView(row, lp)
+        overlay = row
+    }
+
+    private fun mkBtn(t: String): Button = Button(this).apply {
+        text = t
+        isAllCaps = false
+        setTextColor(Color.WHITE)
+        textSize = 14f
+        minHeight = 0
+        minimumHeight = 0
+        setPadding(28, 10, 28, 10)
+        background = GradientDrawable().apply {
+            cornerRadius = 40f
+            setColor(Color.parseColor("#CC1B1B1B"))
+        }
+    }
+
+    override fun onDestroy() {
+        try { overlay?.let { wm?.removeView(it) } } catch (_: Exception) {}
+        display?.release(); reader?.close(); projection?.stop(); thread?.quitSafely()
+        super.onDestroy()
+    }
+}

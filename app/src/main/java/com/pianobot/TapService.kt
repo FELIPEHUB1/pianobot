@@ -19,7 +19,7 @@ class TapService : AccessibilityService() {
         val b = GestureDescription.Builder()
         for ((x, y, d) in taps.take(10)) {
             val p = Path().apply { moveTo(x, y) }
-            b.addStroke(GestureDescription.StrokeDescription(p, 0L, d.coerceAtLeast(10L)))
+            b.addStroke(GestureDescription.StrokeDescription(p, 0, d.coerceAtLeast(1)))
         }
         dispatchGesture(b.build(), null, null)
     }
@@ -27,8 +27,11 @@ class TapService : AccessibilityService() {
     fun drag(x1: Float, y1: Float, x2: Float, y2: Float, ms: Long) {
         val p = Path().apply { moveTo(x1, y1); lineTo(x2, y2) }
         val g = GestureDescription.Builder()
-            .addStroke(GestureDescription.StrokeDescription(p, 0L, ms.coerceAtLeast(10L))).build()
+            .addStroke(GestureDescription.StrokeDescription(p, 0, ms)).build()
         dispatchGesture(g, null, null)
+    }
+}
+g, null, null)
     }
 }
 .Builder()

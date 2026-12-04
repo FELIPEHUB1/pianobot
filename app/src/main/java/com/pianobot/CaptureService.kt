@@ -81,14 +81,14 @@ class CaptureService : Service() {
         (getSystemService(Context.WINDOW_SERVICE) as WindowManager).defaultDisplay.getRealMetrics(dm)
         w = dm.widthPixels
         h = dm.heightPixels
-        rw = (w / Config.SCALE).coerceAtLeast(1)
-        rh = (h / Config.SCALE).coerceAtLeast(1)
+        rw = w / Config.SCALE
+        rh = h / Config.SCALE
 
         thread = HandlerThread("cap").also { it.start() }
         val handler = Handler(thread!!.looper)
         projection!!.registerCallback(object : MediaProjection.Callback() {}, handler)
 
-        reader = ImageReader.newInstance(rw, rh, PixelFormat.RGBA_8888, 2)
+        reader = ImageReader.newInstance(rw, rh, PixelFormat.RGBA_8888, 3)
         display = projection!!.createVirtualDisplay(
             "cap", rw, rh, dm.densityDpi,
             DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR, reader!!.surface, null, handler
@@ -102,12 +102,11 @@ class CaptureService : Service() {
     private fun dark(buf: ByteBuffer, x: Int, y: Int, rs: Int, px: Int): Boolean {
         if (x < 0 || y < 0 || x >= rw || y >= rh) return false
         val o = y * rs + x * px
-        if (o < 0 || o + 2 >= buf.limit()) return false
+        if (o + 2 >= buf.limit()) return false
         val r = buf.get(o).toInt() and 0xFF
         val g = buf.get(o + 1).toInt() and 0xFF
         val b = buf.get(o + 2).toInt() and 0xFF
-        val lim = Config.DARK_LIMIT
-        return r < lim && g < lim && b < lim
+        return r < Config.DARK_LIMIT && g < Config.DARK_LIMIT && b < Config.DARK_LIMIT
     }
 
     private fun laneDark(buf: ByteBuffer, cx: Int, y: Int, spread: Int, rs: Int, px: Int): Boolean {
@@ -126,42 +125,23 @@ class CaptureService : Service() {
             val buf = plane.buffer
             val rs = plane.rowStride
             val px = plane.pixelStride
-            val hitY = (rh * Config.hitLine).toInt().coerceIn(12, (rh - 1).coerceAtLeast(12))
+            val hitY = (rh * 0.50f).toInt().coerceIn(10, rh - 1)
             val now = System.currentTimeMillis()
-            val taps = ArrayList<Triple<Float, Float, Long>>(Config.LANES)
-            val spread = (rw / Config.LANES / 5).coerceAtLeast(1)
+            val taps = ArrayList<Triple<Float, Float, Long>>()
+            val spread = rw / Config.LANES / 4
 
             for (i in 0 until Config.LANES) {
                 if (now - last[i] < Config.COOLDOWN_MS) continue
-                val cx = (((i + 0.5f) * rw) / Config.LANES).toInt()
+                val cx = ((i + 0.5f) * rw / Config.LANES).toInt()
 
-                // procura numa pequena faixa vertical para apanhar notas mesmo com leve atraso
-                val startY = when {
-                    laneDark(buf, cx, hitY, spread, rs, px) -> hitY
-                    laneDark(buf, cx, hitY - 6, spread, rs, px) -> hitY - 6
-                    laneDark(buf, cx, hitY - 12, spread, rs, px) -> hitY - 12
-                    laneDark(buf, cx, hitY + 5, spread, rs, px) -> hitY + 5
-                    else -> continue
-                }
+                val hitNow = laneDark(buf, cx, hitY, spread, rs, px) ||
+                    laneDark(buf, cx, hitY - 6, spread, rs, px) ||
+                    laneDark(buf, cx, hitY + 6, spread, rs, px)
 
-                var run = 0
-                var y = startY
-                while (y > 0 && laneDark(buf, cx, y, spread, rs, px)) {
-                    y -= 3
-                    run += 3
-                }
+                if (!hitNow) continue
 
-                val runReal = run * Config.SCALE
-                val speed = Config.scrollPxPerMs.coerceAtLeast(0.2f)
-                val dur = if (runReal > Config.LONG_MIN_PX) {
-                    (runReal / speed).toLong().coerceIn(Config.TAP_MS, Config.MAX_HOLD_MS)
-                } else {
-                    Config.TAP_MS
-                }
-
-                taps.add(Triple((cx * Config.SCALE).toFloat(), (hitY * Config.SCALE).toFloat(), dur))
-                // bloqueia apenas o cooldown curto para não perder notas rápidas seguintes
-                last[i] = now + Config.COOLDOWN_MS
+                taps.add(Triple((cx * Config.SCALE).toFloat(), (hitY * Config.SCALE).toFloat(), Config.TAP_MS))
+                last[i] = now
             }
 
             if (taps.isNotEmpty()) {
@@ -212,6 +192,41 @@ class CaptureService : Service() {
             override fun onTouch(v: View, e: MotionEvent): Boolean {
                 when (e.action) {
                     MotionEvent.ACTION_DOWN -> { sx = e.rawX; sy = e.rawY; ox = lp.x; oy = lp.y }
+                    MotionEvent.ACTION_MOVE -> {
+                        lp.x = ox + (e.rawX - sx).toInt()
+                        lp.y = oy + (e.rawY - sy).toInt()
+                        wm?.updateViewLayout(row, lp)
+                    }
+                }
+                return true
+            }
+        })
+
+        wm?.addView(row, lp)
+        overlay = row
+    }
+
+    private fun mkBtn(t: String): Button = Button(this).apply {
+        text = t
+        isAllCaps = false
+        setTextColor(Color.WHITE)
+        textSize = 14f
+        minHeight = 0
+        minimumHeight = 0
+        setPadding(28, 10, 28, 10)
+        background = GradientDrawable().apply {
+            cornerRadius = 40f
+            setColor(Color.parseColor("#CC1B1B1B"))
+        }
+    }
+
+    override fun onDestroy() {
+        try { overlay?.let { wm?.removeView(it) } } catch (_: Exception) {}
+        display?.release(); reader?.close(); projection?.stop(); thread?.quitSafely()
+        super.onDestroy()
+    }
+}
+ oy = lp.y }
                     MotionEvent.ACTION_MOVE -> {
                         lp.x = ox + (e.rawX - sx).toInt()
                         lp.y = oy + (e.rawY - sy).toInt()

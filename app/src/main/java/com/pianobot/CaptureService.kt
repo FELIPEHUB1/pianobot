@@ -52,9 +52,12 @@ class CaptureService : Service() {
         paused = false
 
         val nm = getSystemService(NotificationManager::class.java)
-        nm.createNotificationChannel(NotificationChannel("bot", "Piano Bot", NotificationManager.IMPORTANCE_LOW))
+        nm.createNotificationChannel(
+            NotificationChannel("bot", "Piano Bot", NotificationManager.IMPORTANCE_LOW)
+        )
         val stop = PendingIntent.getService(
-            this, 0, Intent(this, CaptureService::class.java).setAction("STOP"), PendingIntent.FLAG_IMMUTABLE
+            this, 0, Intent(this, CaptureService::class.java).setAction("STOP"),
+            PendingIntent.FLAG_IMMUTABLE
         )
         val n = Notification.Builder(this, "bot")
             .setContentTitle("Piano Bot ligado")
@@ -76,14 +79,16 @@ class CaptureService : Service() {
         val dm = DisplayMetrics()
         @Suppress("DEPRECATION")
         (getSystemService(Context.WINDOW_SERVICE) as WindowManager).defaultDisplay.getRealMetrics(dm)
-        w = dm.widthPixels; h = dm.heightPixels
-        rw = w / Config.SCALE; rh = h / Config.SCALE
+        w = dm.widthPixels
+        h = dm.heightPixels
+        rw = (w / Config.SCALE).coerceAtLeast(1)
+        rh = (h / Config.SCALE).coerceAtLeast(1)
 
         thread = HandlerThread("cap").also { it.start() }
         val handler = Handler(thread!!.looper)
         projection!!.registerCallback(object : MediaProjection.Callback() {}, handler)
 
-        reader = ImageReader.newInstance(rw, rh, PixelFormat.RGBA_8888, 3)
+        reader = ImageReader.newInstance(rw, rh, PixelFormat.RGBA_8888, 2)
         display = projection!!.createVirtualDisplay(
             "cap", rw, rh, dm.densityDpi,
             DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR, reader!!.surface, null, handler
@@ -97,14 +102,14 @@ class CaptureService : Service() {
     private fun dark(buf: ByteBuffer, x: Int, y: Int, rs: Int, px: Int): Boolean {
         if (x < 0 || y < 0 || x >= rw || y >= rh) return false
         val o = y * rs + x * px
-        if (o + 2 >= buf.limit()) return false
+        if (o < 0 || o + 2 >= buf.limit()) return false
         val r = buf.get(o).toInt() and 0xFF
         val g = buf.get(o + 1).toInt() and 0xFF
         val b = buf.get(o + 2).toInt() and 0xFF
-        return r < Config.DARK_LIMIT && g < Config.DARK_LIMIT && b < Config.DARK_LIMIT
+        val lim = Config.DARK_LIMIT
+        return r < lim && g < lim && b < lim
     }
 
-    // 3 pontos na largura da coluna; precisa de 2 escuros (evita falha por borda/ruido)
     private fun laneDark(buf: ByteBuffer, cx: Int, y: Int, spread: Int, rs: Int, px: Int): Boolean {
         var c = 0
         if (dark(buf, cx - spread, y, rs, px)) c++
@@ -121,34 +126,47 @@ class CaptureService : Service() {
             val buf = plane.buffer
             val rs = plane.rowStride
             val px = plane.pixelStride
-            val hitY = (rh * Config.hitLine).toInt().coerceIn(10, rh - 1)
+            val hitY = (rh * Config.hitLine).toInt().coerceIn(12, (rh - 1).coerceAtLeast(12))
             val now = System.currentTimeMillis()
-            val taps = ArrayList<Triple<Float, Float, Long>>()
-            val spread = rw / Config.LANES / 4
+            val taps = ArrayList<Triple<Float, Float, Long>>(Config.LANES)
+            val spread = (rw / Config.LANES / 5).coerceAtLeast(1)
 
             for (i in 0 until Config.LANES) {
                 if (now - last[i] < Config.COOLDOWN_MS) continue
-                val cx = ((i + 0.5f) * rw / Config.LANES).toInt()
+                val cx = (((i + 0.5f) * rw) / Config.LANES).toInt()
 
+                // procura numa pequena faixa vertical para apanhar notas mesmo com leve atraso
                 val startY = when {
                     laneDark(buf, cx, hitY, spread, rs, px) -> hitY
-                    laneDark(buf, cx, hitY - 8, spread, rs, px) -> hitY - 8
+                    laneDark(buf, cx, hitY - 6, spread, rs, px) -> hitY - 6
+                    laneDark(buf, cx, hitY - 12, spread, rs, px) -> hitY - 12
+                    laneDark(buf, cx, hitY + 5, spread, rs, px) -> hitY + 5
                     else -> continue
                 }
 
                 var run = 0
                 var y = startY
-                while (y > 0 && laneDark(buf, cx, y, spread, rs, px)) { y -= 2; run += 2 }
+                while (y > 0 && laneDark(buf, cx, y, spread, rs, px)) {
+                    y -= 3
+                    run += 3
+                }
 
                 val runReal = run * Config.SCALE
-                val dur = if (runReal > Config.LONG_MIN_PX)
-                    (runReal / Config.scrollPxPerMs).toLong().coerceAtMost(6000L)
-                else Config.TAP_MS
+                val speed = Config.scrollPxPerMs.coerceAtLeast(0.2f)
+                val dur = if (runReal > Config.LONG_MIN_PX) {
+                    (runReal / speed).toLong().coerceIn(Config.TAP_MS, Config.MAX_HOLD_MS)
+                } else {
+                    Config.TAP_MS
+                }
 
                 taps.add(Triple((cx * Config.SCALE).toFloat(), (hitY * Config.SCALE).toFloat(), dur))
-                last[i] = now + (if (dur > Config.TAP_MS) dur else 0L)
+                // bloqueia apenas o cooldown curto para não perder notas rápidas seguintes
+                last[i] = now + Config.COOLDOWN_MS
             }
-            TapService.instance?.tapMany(taps)
+
+            if (taps.isNotEmpty()) {
+                TapService.instance?.tapMany(taps)
+            }
         } finally {
             img.close()
         }
@@ -189,7 +207,6 @@ class CaptureService : Service() {
         }
         stopBtn.setOnClickListener { stopSelf() }
 
-        // arrastar pela alca (nao deixe o botao em cima da linha de toque)
         handle.setOnTouchListener(object : View.OnTouchListener {
             var sx = 0f; var sy = 0f; var ox = 0; var oy = 0
             override fun onTouch(v: View, e: MotionEvent): Boolean {

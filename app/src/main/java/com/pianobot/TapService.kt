@@ -27,7 +27,5 @@ class TapService : AccessibilityService() {
     fun drag(x1: Float, y1: Float, x2: Float, y2: Float, ms: Long) {
         val p = Path().apply { moveTo(x1, y1); lineTo(x2, y2) }
         val g = GestureDescription.Builder()
-            .addStroke(GestureDescription.StrokeDescription(p, 0, ms)).build()
-        dispatchGesture(g, null, null)
     }
         dispatchGesture(

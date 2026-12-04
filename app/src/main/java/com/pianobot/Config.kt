@@ -8,7 +8,7 @@ object Config {
     const val DARK_LIMIT = 80
     const val COOLDOWN_MS = 55L
     const val TAP_MS = 18L
-    const val LONG_MIN_PX = 999999   // desativa cálculo de nota longa
+//     const val LONG_MIN_PX = 999999   // desativa cálculo de nota longa
 
     @Volatile var hitLine = 0.50f      // metade da tela (50%)
     @Volatile var scrollPxPerMs = 1.0f

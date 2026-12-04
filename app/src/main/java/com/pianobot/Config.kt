@@ -23,20 +23,3 @@ object Config {
         scrollPxPerMs = 1.0f
     }
 }
- segurança para não prender a faixa por demasiado tempo
-
-    @Volatile var hitLine = 0.72f        // altura da linha de toque (0.0 topo, 1.0 base)
-    @Volatile var scrollPxPerMs = 1.2f   // velocidade base da queda
-
-    fun load(c: Context) {
-        val p = c.getSharedPreferences("cfg", Context.MODE_PRIVATE)
-        hitLine = p.getInt("hit", 72) / 100f
-        scrollPxPerMs = (p.getInt("speed", 12).coerceAtLeast(1)) / 10f
-    }
-
-    fun save(c: Context, hit: Int, speed: Int) {
-        c.getSharedPreferences("cfg", Context.MODE_PRIVATE).edit()
-            .putInt("hit", hit).putInt("speed", speed).apply()
-        load(c)
-    }
-}

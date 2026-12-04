@@ -30,12 +30,4 @@ class TapService : AccessibilityService() {
             .addStroke(GestureDescription.StrokeDescription(p, 0, ms)).build()
         dispatchGesture(g, null, null)
     }
-}
-g, null, null)
-    }
-}
-.Builder()
-            .addStroke(GestureDescription.StrokeDescription(p, 0, ms)).build()
-        dispatchGesture(g, null, null)
-    }
-}
+        dispatchGesture(

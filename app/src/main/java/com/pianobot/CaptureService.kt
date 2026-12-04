@@ -99,14 +99,24 @@ class CaptureService : Service() {
         return START_NOT_STICKY
     }
 
-    private fun dark(buf: ByteBuffer, x: Int, y: Int, rs: Int, px: Int): Boolean {
-        if (x < 0 || y < 0 || x >= rw || y >= rh) return false
+    private fun rgb(buf: ByteBuffer, x: Int, y: Int, rs: Int, px: Int): Triple<Int, Int, Int>? {
+        if (x < 0 || y < 0 || x >= rw || y >= rh) return null
         val o = y * rs + x * px
-        if (o + 2 >= buf.limit()) return false
+        if (o + 2 >= buf.limit()) return null
         val r = buf.get(o).toInt() and 0xFF
         val g = buf.get(o + 1).toInt() and 0xFF
         val b = buf.get(o + 2).toInt() and 0xFF
+        return Triple(r, g, b)
+    }
+
+    private fun dark(buf: ByteBuffer, x: Int, y: Int, rs: Int, px: Int): Boolean {
+        val (r, g, b) = rgb(buf, x, y, rs, px) ?: return false
         return r < Config.DARK_LIMIT && g < Config.DARK_LIMIT && b < Config.DARK_LIMIT
+    }
+
+    private fun purple(buf: ByteBuffer, x: Int, y: Int, rs: Int, px: Int): Boolean {
+        val (r, g, b) = rgb(buf, x, y, rs, px) ?: return false
+        return r > 95 && b > 95 && g < 85
     }
 
     private fun laneDark(buf: ByteBuffer, cx: Int, y: Int, spread: Int, rs: Int, px: Int): Boolean {
@@ -114,6 +124,14 @@ class CaptureService : Service() {
         if (dark(buf, cx - spread, y, rs, px)) c++
         if (dark(buf, cx, y, rs, px)) c++
         if (dark(buf, cx + spread, y, rs, px)) c++
+        return c >= 2
+    }
+
+    private fun lanePurple(buf: ByteBuffer, cx: Int, y: Int, spread: Int, rs: Int, px: Int): Boolean {
+        var c = 0
+        if (purple(buf, cx - spread, y, rs, px)) c++
+        if (purple(buf, cx, y, rs, px)) c++
+        if (purple(buf, cx + spread, y, rs, px)) c++
         return c >= 2
     }
 
@@ -134,14 +152,30 @@ class CaptureService : Service() {
                 if (now - last[i] < Config.COOLDOWN_MS) continue
                 val cx = ((i + 0.5f) * rw / Config.LANES).toInt()
 
-                val hitNow = laneDark(buf, cx, hitY, spread, rs, px) ||
+                val hitDark = laneDark(buf, cx, hitY, spread, rs, px) ||
                     laneDark(buf, cx, hitY - 6, spread, rs, px) ||
                     laneDark(buf, cx, hitY + 6, spread, rs, px)
 
-                if (!hitNow) continue
+                val hitPurple = !hitDark && (
+                    lanePurple(buf, cx, hitY, spread, rs, px) ||
+                        lanePurple(buf, cx, hitY - 6, spread, rs, px) ||
+                        lanePurple(buf, cx, hitY + 6, spread, rs, px)
+                    )
 
-                taps.add(Triple((cx * Config.SCALE).toFloat(), (hitY * Config.SCALE).toFloat(), Config.TAP_MS))
-                last[i] = now
+                if (!hitDark && !hitPurple) continue
+
+                val realX = (cx * Config.SCALE).toFloat()
+                val realY = (hitY * Config.SCALE).toFloat()
+
+                if (hitPurple) {
+                    val endX = (realX + (w / Config.LANES) * 0.35f).coerceAtMost((w - 20).toFloat())
+                    val endY = (realY - (h * 0.08f)).coerceAtLeast(40f)
+                    TapService.instance?.drag(realX, realY, endX, endY, 90L)
+                    last[i] = now + 70L
+                } else {
+                    taps.add(Triple(realX, realY, Config.TAP_MS))
+                    last[i] = now
+                }
             }
 
             if (taps.isNotEmpty()) {
@@ -158,17 +192,24 @@ class CaptureService : Service() {
         val row = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(12, 8, 12, 8)
+            setPadding(14, 10, 14, 10)
             background = GradientDrawable().apply {
-                cornerRadius = 60f
-                setColor(Color.parseColor("#EEFF6A00"))
+                cornerRadius = 999f
+                setColor(Color.parseColor("#E614532D"))
+                setStroke(3, Color.parseColor("#804ADE80"))
             }
         }
+
         val handle = TextView(this).apply {
-            text = "≡"; textSize = 26f; setTextColor(Color.WHITE); setPadding(20, 0, 20, 0)
+            text = "⋮⋮"
+            textSize = 18f
+            setTextColor(Color.parseColor("#BBF7D0"))
+            setPadding(18, 0, 14, 0)
         }
-        val pauseBtn = mkBtn("⏸ Pausar")
-        val stopBtn = mkBtn("✕")
+
+        val pauseBtn = mkBtn("⏸ Pausar", "#16A34A")
+        val stopBtn = mkBtn("✕", "#15803D")
+
         row.addView(handle)
         row.addView(pauseBtn)
         row.addView(stopBtn)
@@ -179,12 +220,23 @@ class CaptureService : Service() {
             WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
             PixelFormat.TRANSLUCENT
-        ).apply { gravity = Gravity.TOP or Gravity.START; x = 24; y = 120 }
+        ).apply {
+            gravity = Gravity.TOP or Gravity.START
+            x = 24
+            y = 120
+        }
 
         pauseBtn.setOnClickListener {
             paused = !paused
-            pauseBtn.text = if (paused) "▶ Continuar" else "⏸ Pausar"
+            if (paused) {
+                pauseBtn.text = "▶ Continuar"
+                pauseBtn.background = mkBtnBg("#059669")
+            } else {
+                pauseBtn.text = "⏸ Pausar"
+                pauseBtn.background = mkBtnBg("#16A34A")
+            }
         }
+
         stopBtn.setOnClickListener { stopSelf() }
 
         handle.setOnTouchListener(object : View.OnTouchListener {
@@ -206,53 +258,22 @@ class CaptureService : Service() {
         overlay = row
     }
 
-    private fun mkBtn(t: String): Button = Button(this).apply {
+    private fun mkBtnBg(colorHex: String): GradientDrawable = GradientDrawable().apply {
+        cornerRadius = 999f
+        setColor(Color.parseColor(colorHex))
+    }
+
+    private fun mkBtn(t: String, colorHex: String): Button = Button(this).apply {
         text = t
         isAllCaps = false
         setTextColor(Color.WHITE)
         textSize = 14f
         minHeight = 0
         minimumHeight = 0
-        setPadding(28, 10, 28, 10)
-        background = GradientDrawable().apply {
-            cornerRadius = 40f
-            setColor(Color.parseColor("#CC1B1B1B"))
-        }
-    }
-
-    override fun onDestroy() {
-        try { overlay?.let { wm?.removeView(it) } } catch (_: Exception) {}
-        display?.release(); reader?.close(); projection?.stop(); thread?.quitSafely()
-        super.onDestroy()
-    }
-}
- oy = lp.y }
-                    MotionEvent.ACTION_MOVE -> {
-                        lp.x = ox + (e.rawX - sx).toInt()
-                        lp.y = oy + (e.rawY - sy).toInt()
-                        wm?.updateViewLayout(row, lp)
-                    }
-                }
-                return true
-            }
-        })
-
-        wm?.addView(row, lp)
-        overlay = row
-    }
-
-    private fun mkBtn(t: String): Button = Button(this).apply {
-        text = t
-        isAllCaps = false
-        setTextColor(Color.WHITE)
-        textSize = 14f
-        minHeight = 0
-        minimumHeight = 0
-        setPadding(28, 10, 28, 10)
-        background = GradientDrawable().apply {
-            cornerRadius = 40f
-            setColor(Color.parseColor("#CC1B1B1B"))
-        }
+        minWidth = 0
+        minimumWidth = 0
+        setPadding(28, 12, 28, 12)
+        background = mkBtnBg(colorHex)
     }
 
     override fun onDestroy() {
